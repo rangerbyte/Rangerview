@@ -10,17 +10,19 @@
 /* La versión de la app (la misma que RV_VERSION en el HTML). Al cambiarla, la caché
    tiene otro nombre: el worker nuevo borra la vieja al activarse y la tablet descarga
    la versión nueva entera. */
-const VERSION='2.0.0';
+const VERSION='2.3.2';
 const CACHE='rangerviewer-'+VERSION;
 /* Lo recibido por «Compartir» (ver más abajo) espera aquí a que la página lo recoja */
 const COMPARTIDO='rangerviewer-compartido';
 const LIBS=/^https:\/\/(cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\//;
 
 self.addEventListener('install',()=>self.skipWaiting());
+/* Sólo se borran las versiones viejas de esta app: las cachés «inv-…» son los mapas del
+   inventario, y en el mismo servidor puede haber cachés de otras aplicaciones. */
 self.addEventListener('activate',e=>{
   e.waitUntil(
     caches.keys()
-      .then(ks=>Promise.all(ks.filter(k=>k!==CACHE && k!==COMPARTIDO).map(k=>caches.delete(k))))
+      .then(ks=>Promise.all(ks.filter(k=>k.startsWith('rangerviewer-') && k!==CACHE && k!==COMPARTIDO).map(k=>caches.delete(k))))
       .then(()=>self.clients.claim())
   );
 });
