@@ -10,7 +10,7 @@
 /* La versión de la app (la misma que RV_VERSION en el HTML). Al cambiarla, la caché
    tiene otro nombre: el worker nuevo borra la vieja al activarse y la tablet descarga
    la versión nueva entera. */
-const VERSION='2.3.2';
+const VERSION='2.4.0';
 const CACHE='rangerviewer-'+VERSION;
 /* Lo recibido por «Compartir» (ver más abajo) espera aquí a que la página lo recoja */
 const COMPARTIDO='rangerviewer-compartido';

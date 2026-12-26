@@ -1,4 +1,4 @@
-# RangerView · versión 2.0.0
+# RangerView · versión 2.4.0
 
 Visor de mapas de campo para teléfono, tableta e iPad.
 La versión se ve al final del Menú de la app.
@@ -37,8 +37,8 @@ sustituyendo al anterior, y sube también `sw.js`.
 
 El número de versión está en dos sitios, que deben ir siempre iguales:
 
-- `index.html`: `var RV_VERSION='2.0.0';` (cerca del principio)
-- `sw.js`: `const VERSION='2.0.0';`
+- `index.html`: `var RV_VERSION='2.4.0';` (cerca del principio)
+- `sw.js`: `const VERSION='2.4.0';`
 
 Al cambiar el número en `sw.js`, las tabletas descargan la versión nueva entera
 la próxima vez que abran la app con conexión.
