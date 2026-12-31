@@ -34,7 +34,7 @@
      se queda el de dentro del HTML, como siempre. -->
 <!-- Número de versión de la aplicación: se cambia AQUÍ y en CACHE de sw.js, a la vez.
      MAYOR.MENOR.ARREGLO: 2.0.0 es la primera versión numerada (diciembre de 2026). -->
-<script>var RV_VERSION='2.5.0';</script>
+<script>var RV_VERSION='2.6.0';</script>
 <script>if(/^https?:$/.test(location.protocol)){var rvM=document.getElementById('rvManifest');if(rvM)rvM.href='manifest.webmanifest';}</script>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2172,6 +2172,7 @@
   <p class="hint" id="ptFolderPista" style="margin:-4px 0 10px"><b>➕ Crear</b> sin escribir nada propone la fecha de hoy · <b>✏️</b> cambia el nombre · <b>🗑️</b> borra una carpeta vacía · <b>❔</b> arriba, la explicación entera.</p>
   <div id="ptFolderList"></div>
   <button class="ghost" id="ptFolderNone">📌 Sin carpeta (elementos sueltos)</button>
+  <button class="ghost" id="ptFolderQR" style="margin-top:8px">📷 Recibir carpeta por QR</button>
   <!-- Barra de lo marcado: sale sola en cuanto hay elementos marcados dentro de las
        carpetas desplegadas, y explica que ahora tocar una carpeta los lleva allí.
        Va la última y pegada al bajo de la ventana (sticky) a propósito: si saliera arriba,
@@ -2361,6 +2362,7 @@ service cloud.firestore {
   <input type="file" id="impDir" webkitdirectory directory multiple style="display:none">
   <input type="file" id="impFile" multiple accept=".kmz,.kml,.gpx,.geojson,.json,.zip,.gpkg,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml,application/gpx+xml,application/geo+json,application/json,application/zip,*/*" style="display:none">
   <button class="ghost" id="impPaste" style="margin-top:8px">📋 Pegar del portapapeles</button>
+  <button class="ghost" id="impQR" style="margin-top:8px">📷 Recibir carpeta por QR</button>
   <p class="hint">Pegar sirve para cuatro cosas: un <b>archivo copiado</b> (en el Finder, en Archivos o en el explorador, con ⌘C / Ctrl+C), una <b>carpeta</b> entera o varios archivos a la vez (también comprimidos en <b>ZIP</b>), el <b>enlace</b> de descarga de un KMZ/KML/GPX/GeoJSON/ZIP copiado del navegador, o el <b>texto</b> de un KML o un GeoJSON copiado de una página. También puedes pegar con <b>⌘V / Ctrl+V</b> sobre el mapa, sin abrir esta ventana.</p>
   <div class="hint" id="impInfo" style="margin-top:10px"></div>
 </div>
@@ -13170,6 +13172,163 @@ document.getElementById('impPaste').onclick=async()=>{
   abrirPegadoImportar('');
 };
 
+/* ===================== Recibir una carpeta por código QR =====================
+   El visor de PC (v4.0 en adelante) comparte una carpeta de trabajo como uno o varios
+   códigos QR con los elementos dentro, comprimidos: no pasa por ningún servidor. Aquí se
+   leen con la cámara, en cualquier orden, o desde una foto o captura.
+   Cada código:  VGQ1.<huella>.<i>.<n>.<datos en base64url>. Las coordenadas vienen en
+   decímetros (EPSG:25830) y como diferencia con la anterior. El formato lo escribe el
+   visor (función cqEmpaqueta): si cambia allí, cambia aquí.
+   Las carpetas de aquí no se anidan: una subcarpeta o una capa del visor entra como una
+   carpeta más, llamada «carpeta · subcarpeta». */
+const QRC_MAX=150, QRC_TIPOS=['Point','LineString','Polygon','MultiPoint','MultiLineString','MultiPolygon','GeometryCollection'];
+const QRC_JSQR='https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+let qrcCierra=null;
+function qrcHuella(t){ let h=0x811c9dc5; for(let i=0;i<t.length;i++){ h^=t.charCodeAt(i); h=Math.imul(h,0x01000193); } return (h>>>0).toString(36); }
+/* Junta los códigos: devuelve null si lo leído no es de una carpeta */
+function qrcJuntador(){
+  let h='', n=0, m=new Map();
+  return txt=>{
+    const x=String(txt||'').match(/VGQ1\.([a-z0-9]+)\.(\d+)\.(\d+)\.([\w-]+)$/); if(!x) return null;
+    const i=+x[2], N=+x[3]; if(i<1||i>N||N>QRC_MAX) return null;
+    if(x[1]!==h||N!==n){ h=x[1]; n=N; m=new Map(); }
+    m.set(i,x[4]);
+    const r={van:m.size,n:n,faltan:[]};
+    for(let k=1;k<=n;k++) if(!m.has(k)) r.faltan.push(k);
+    if(!r.faltan.length){
+      let t=''; for(let k=1;k<=n;k++) t+=m.get(k);
+      if(qrcHuella(t)===h) r.texto=t; else { h=''; r.mal=true; }
+    }
+    return r;
+  };
+}
+async function qrcAbre(t){
+  if(typeof DecompressionStream==='undefined') throw new Error('este navegador es demasiado antiguo');
+  const u=Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  const o=JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
+  if(!o||o.v!==1||!Array.isArray(o.c)||!o.c.length||!Array.isArray(o.d)||!Array.isArray(o.l)) throw new Error('el código es de una versión que esta app no entiende');
+  return o;
+}
+function qrcGeom(a){
+  const t=a[0], N=QRC_TIPOS[t]; if(!N) throw new Error('geometría desconocida');
+  if(t===6) return new ol.geom.GeometryCollection(a[1].map(qrcGeom));
+  let x=0,y=0;
+  const p=(dx,dy)=>{ x+=dx; y+=dy; if(!Number.isFinite(x)||!Number.isFinite(y)) throw new Error('coordenadas dañadas'); return [x/10,y/10]; };
+  const d=c=>{ if(Array.isArray(c[0])) return c.map(d); const o=[]; for(let i=0;i<c.length;i+=2) o.push(p(c[i],c[i+1])); return o; };
+  return new ol.geom[N](t===0?p(a[1][0],a[1][1]):d(a[1]));
+}
+/* Monta todo antes de tocar el mapa: si algo viene mal no entra nada */
+function qrcMete(o){
+  const usados=new Set(carpetasExistentes().map(c=>c.nom));
+  drawSource.getFeatures().forEach(f=>{ const n=f.get('_capa'); if(n) usados.add(n); });
+  const libre=s=>{ let x=s; for(let k=2;usados.has(x);k++) x=s+' ('+k+')'; usados.add(x); return x; };
+  const raiz=libre(String(o.n||'').trim()||'Carpeta recibida'), noms=[raiz];
+  const nom=i=>{ i=(i>0&&o.c[i])?i:0; return noms[i]||(noms[i]=libre(raiz+' · '+(String(o.c[i][0]||'').trim()||'Subcarpeta'))); };
+  const hace=(a,carpeta)=>{
+    const f=new ol.Feature(qrcGeom(a[0])), pr={};
+    Object.entries(a[1]||{}).forEach(([k,v])=>{ if(!/^(geometry|_capa|_capaTipo|_kind|_fija|_fijaN)$/.test(k) && /^(string|number|boolean)$/.test(typeof v)) pr[k]=v; });
+    f.setProperties(pr,true);
+    f.setProperties({_capa:carpeta,_capaTipo:'carpeta'},true);
+    tagImported(f);
+    return f;
+  };
+  const feats=o.d.map(a=>hace(a,nom(a[2])));
+  o.l.forEach(l=>{ if(!l[2].length) return; const c=libre(nom(l[1])+' · '+(String(l[0]||'').trim()||'Capa')); noms.push(c); l[2].forEach(a=>feats.push(hace(a,c))); });
+  if(!feats.length) throw new Error('la carpeta viene vacía');
+  const ext=ol.extent.createEmpty(); feats.forEach(f=>ol.extent.extend(ext,f.getGeometry().getExtent()));
+  noms.filter(Boolean).forEach(anotarCarpeta);
+  drawSource.addFeatures(feats);
+  refreshList(); renderCarpetaList();
+  view.fit(ext,{maxZoom:17,duration:500,padding:[90,90,280,90]});
+  toast('📥 Carpeta «'+raiz+'» recibida: '+feats.length+(feats.length===1?' elemento':' elementos'));
+}
+/* El lector del navegador si lo tiene (Chrome de Android); si no, jsQR */
+async function qrcDetector(){
+  try{
+    if(window.BarcodeDetector && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')){
+      const d=new BarcodeDetector({formats:['qr_code']});
+      return async cv=>(await d.detect(cv)).map(x=>x.rawValue);
+    }
+  }catch(e){}
+  if(typeof jsQR==='undefined'){
+    try{ await cargarScript(QRC_JSQR); }catch(e){}
+    if(typeof jsQR==='undefined') throw new Error('hace falta conexión la primera vez para cargar el lector');
+  }
+  return async cv=>{ const m=cv.getContext('2d',{willReadFrequently:true}).getImageData(0,0,cv.width,cv.height), r=jsQR(m.data,m.width,m.height); return r?[r.data]:[]; };
+}
+function recibirCarpetaQR(){
+  if(qrcCierra) qrcCierra();
+  closeSheets();
+  let viva=true, flujo=null;
+  const lee=qrcJuntador(), cv=document.createElement('canvas'), ov=document.createElement('div');
+  ov.id='qrcVentana';
+  ov.style.cssText='position:fixed;inset:0;z-index:4000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:14px;';
+  ov.innerHTML='<div role="dialog" aria-modal="true" aria-label="Recibir una carpeta por QR" style="background:var(--panel);color:var(--txt);border-radius:14px;padding:16px;max-width:460px;width:100%;max-height:92vh;overflow:auto;box-sizing:border-box;box-shadow:0 8px 30px rgba(0,0,0,.35)">'+
+    '<div style="font-weight:800;font-size:16px;margin-bottom:8px">📷 Recibir una carpeta por QR</div>'+
+    '<video playsinline muted style="display:block;width:100%;max-height:56vh;background:#111;border-radius:10px;object-fit:contain"></video>'+
+    '<div data-m role="status" style="font-size:14px;line-height:1.45;margin:10px 0 6px">Abriendo la cámara…</div>'+
+    '<progress data-b max="1" value="0" style="width:100%;display:none"></progress>'+
+    '<input data-f type="file" accept="image/*" multiple style="display:none">'+
+    '<div data-pie style="display:flex;gap:8px;margin-top:12px"><button class="ghost" data-i style="margin:0">🖼️ Leer de una foto</button><button class="ghost" data-x style="margin:0">Cancelar</button></div></div>';
+  document.body.appendChild(ov);
+  const q=s=>ov.querySelector(s), video=q('video'), di=t=>{ q('[data-m]').textContent=t; };
+  const apaga=()=>{ viva=false; if(flujo) flujo.getTracks().forEach(t=>t.stop()); flujo=null; };
+  const cierra=qrcCierra=()=>{ apaga(); ov.remove(); if(qrcCierra===cierra) qrcCierra=null; };
+  q('[data-x]').onclick=cierra;
+  q('[data-i]').onclick=()=>q('[data-f]').click();
+
+  /* Todo leído: se enseña lo que trae y se pregunta antes de añadirlo */
+  const pregunta=async texto=>{
+    apaga(); video.style.display='none'; q('[data-b]').style.display='none'; q('[data-i]').remove();
+    let o; try{ o=await qrcAbre(texto); }catch(e){ di('No se ha podido abrir la carpeta: '+e.message+'.'); q('[data-x]').textContent='Cerrar'; return; }
+    const n=o.d.length+o.l.reduce((s,l)=>s+l[2].length,0), rep=carpetasExistentes().some(c=>c.nom===o.n);
+    di('Carpeta «'+o.n+'»: '+n+(n===1?' elemento':' elementos')+(o.c.length>1||o.l.length?', con sus subcarpetas y capas como carpetas aparte':'')+'.'+(rep?' Ya tienes una con ese nombre: ésta se guardará con un número detrás.':''));
+    const b=document.createElement('button'); b.className='primary'; b.dataset.ok=''; b.style.margin='0'; b.textContent='📥 Añadir al mapa';
+    b.onclick=()=>{ try{ qrcMete(o); cierra(); }catch(e){ console.error(e); di('La carpeta viene dañada y no se ha añadido nada: '+e.message+'.'); b.remove(); } };
+    q('[data-pie]').appendChild(b); q('[data-x]').textContent='Descartar';
+  };
+  const toma=ts=>{
+    for(const t of ts){
+      if(!viva) return;
+      const r=lee(t);
+      if(!r){ di('Ese QR no es de una carpeta del visor.'); continue; }
+      if(r.texto){ pregunta(r.texto); return; }
+      if(r.mal){ di('La lectura ha salido mal. Vuelve a enfocar.'); continue; }
+      const b=q('[data-b]'); b.style.display=''; b.value=r.van/r.n;
+      di('Leídos '+r.van+' de '+r.n+'.'+(r.faltan.length<=8?' Faltan: '+r.faltan.join(', ')+'.':' Sigue enfocando.'));
+    }
+  };
+  const copia=(o,W,H)=>{ const k=Math.min(1,1400/Math.max(W,H)); cv.width=Math.round(W*k); cv.height=Math.round(H*k); cv.getContext('2d',{willReadFrequently:true}).drawImage(o,0,0,cv.width,cv.height); };
+  const det=qrcDetector(); det.catch(()=>{});
+  q('[data-f]').onchange=async e=>{
+    const fs=[...e.target.files]; e.target.value=''; let nada=0;
+    try{
+      const d=await det;
+      for(const f of fs){ const b=await createImageBitmap(f); copia(b,b.width,b.height); const ts=await d(cv); if(!viva) return; if(ts.length) toma(ts); else nada++; if(!viva) return; }
+      if(nada) di('No se ve ningún código QR en '+(nada===1?'la foto':nada+' fotos')+'.');
+    }catch(x){ if(viva) di('No se ha podido leer la foto: '+x.message+'.'); }
+  };
+  (async()=>{
+    try{
+      if(!navigator.mediaDevices) throw new Error('sin cámara');
+      const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+      if(!viva){ s.getTracks().forEach(t=>t.stop()); return; }
+      flujo=s; video.srcObject=s; await video.play();
+    }catch(e){
+      if(viva){ video.style.display='none'; di('No se puede usar la cámara: falta el permiso, no hay cámara o la app no está abierta desde su dirección https. Puedes leer el código desde una foto.'); }
+      return;
+    }
+    let d; try{ d=await det; }catch(e){ if(viva) di('No se puede leer: '+e.message+'.'); return; }
+    if(viva) di('Enfoca el código QR que enseña el visor.');
+    while(viva){
+      try{ if(video.videoWidth){ copia(video,video.videoWidth,video.videoHeight); const ts=await d(cv); if(viva&&ts.length) toma(ts); } }catch(e){}
+      await new Promise(r=>setTimeout(r,70));
+    }
+  })();
+}
+document.getElementById('ptFolderQR').onclick=recibirCarpetaQR;
+document.getElementById('impQR').onclick=recibirCarpetaQR;
+
 /* ===================== Ir a coordenadas (UTM 29/30 · geo decimal · geo GMS) ===================== */
 const gotoSource=new ol.source.Vector();
 /* zIndex explícito, como el resto de lo dibujado: sin él quedaba al nivel del mapa de
@@ -18900,7 +19059,7 @@ try{
 if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
   navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(reg=>{
     const urls=[location.href.split('#')[0]].concat(
-      [...document.querySelectorAll('script[src],link[rel=stylesheet][href]')].map(e=>e.src||e.href));
+      [...document.querySelectorAll('script[src],link[rel=stylesheet][href]')].map(e=>e.src||e.href)).concat(QRC_JSQR);   // y el lector de QR, que se carga al usarlo
     if(reg.active) reg.active.postMessage({cachear:urls,
       paginaApp:location.href.split('#')[0].split('?')[0]});   // adónde volver tras «Compartir»
   }).catch(()=>{});
